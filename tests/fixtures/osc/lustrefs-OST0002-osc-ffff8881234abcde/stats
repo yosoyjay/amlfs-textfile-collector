@@ -1,0 +1,10 @@
+snapshot_time             1711123456.123456789 secs.nsecs
+req_waittime              1234 samples [usecs] 8 45678 1234567
+req_active                1234 samples [reqs] 1 8 3456
+ost_read                  14136 samples [bytes] 4096 4194304 29539041280
+ost_write                 2910 samples [bytes] 4096 4194304 5876039680
+ost_punch                 15 samples [reqs]
+ost_setattr               5 samples [reqs]
+ost_sync                  34 samples [reqs]
+ldlm_cancel               178 samples [reqs]
+obd_ping                  8923 samples [reqs]

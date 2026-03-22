@@ -1,0 +1,10 @@
+[Unit]
+Description=Lustre stats collector oneshot
+Documentation=https://github.com/prometheus/node_exporter#textfile-collector
+
+[Service]
+Type=oneshot
+ExecStart=/opt/lustre-collector/lustre_stats_collector.sh
+Environment=LUSTRE_PROC_PATH=/proc/fs/lustre
+Environment=OUTPUT_DIR=/var/lib/node_exporter/textfile_collector
+Environment=LUSTRE_METRICS_CONF=/opt/lustre-collector/lustre_metrics.conf

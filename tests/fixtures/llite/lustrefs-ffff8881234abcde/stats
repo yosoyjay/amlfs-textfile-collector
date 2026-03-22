@@ -1,0 +1,19 @@
+snapshot_time             1711123456.123456789 secs.nsecs
+dirty_pages_hits          18345 samples [pages]
+dirty_pages_misses        2341 samples [pages]
+read_bytes                48291 samples [bytes] 1 4194304 98274590720
+write_bytes               12045 samples [bytes] 1 4194304 24531066880
+ioctl                     347 samples [reqs]
+open                      8923 samples [reqs]
+close                     8921 samples [reqs]
+mmap                      412 samples [reqs]
+seek                      29341 samples [reqs]
+fsync                     156 samples [reqs]
+setattr                   89 samples [reqs]
+truncate                  23 samples [reqs]
+flock                     0 samples [reqs]
+getattr                   45612 samples [reqs]
+statfs                    1823 samples [reqs]
+inode_permission          198234 samples [reqs]
+opencount                 8923 samples [reqs]
+openclosetime             0 samples [usecs]

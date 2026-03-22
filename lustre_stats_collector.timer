@@ -1,0 +1,10 @@
+[Unit]
+Description=Lustre stats collector for node_exporter textfile
+Documentation=https://github.com/prometheus/node_exporter#textfile-collector
+
+[Timer]
+OnBootSec=10
+OnUnitActiveSec=15
+
+[Install]
+WantedBy=timers.target
