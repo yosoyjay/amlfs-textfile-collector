@@ -284,10 +284,16 @@ test_type_headers_present() {
 test_missing_procfs_exits_cleanly() {
     local isolated_dir
     isolated_dir=$(mktemp -d)
-    LUSTRE_PROC_PATH="/nonexistent/path" OUTPUT_DIR="$isolated_dir" "$COLLECTOR"
+    LUSTRE_PROC_PATH="/nonexistent/path" \
+    LNET_PROC_PATH="/nonexistent/path" \
+    LUSTRE_DEBUGFS_PATH="/nonexistent/path" \
+    LNET_DEBUGFS_PATH="/nonexistent/path" \
+    OUTPUT_DIR="$isolated_dir" "$COLLECTOR"
     # Should exit 0 and produce no output file
-    assert_file_not_exists "$isolated_dir/lustre.prom"
+    local rc=0
+    assert_file_not_exists "$isolated_dir/lustre.prom" || rc=1
     rm -rf "$isolated_dir"
+    return $rc
 }
 
 test_empty_llite_stats() {
@@ -494,6 +500,199 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# Tests: path auto-detection (procfs vs debugfs)
+# ---------------------------------------------------------------------------
+
+test_debugfs_llite_path() {
+    # llite stats under debugfs path, lnet under debugfs (separate tree)
+    local root
+    root=$(mktemp -d)
+    # Simulate debugfs layout: /sys/kernel/debug/lustre/llite/
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-ffff0001fcb27800"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-ffff0001fcb27800/stats"
+    # Need lnet somewhere so script doesn't exit early
+    mkdir -p "$root/sys/kernel/debug/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/sys/kernel/debug/lnet/stats"
+
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    LUSTRE_PROC_PATH="$root/nonexistent" \
+    LNET_PROC_PATH="$root/nonexistent" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    assert_contains "$out" 'lustre_read_bytes_total{mount="lustrefs-ffff0001fcb27800"} 98274590720' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+test_debugfs_lnet_path() {
+    # lnet stats under /sys/kernel/debug/lnet/ (separate from lustre tree)
+    local root
+    root=$(mktemp -d)
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-test"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-test/stats"
+    mkdir -p "$root/sys/kernel/debug/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/sys/kernel/debug/lnet/stats"
+
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    LUSTRE_PROC_PATH="$root/nonexistent" \
+    LNET_PROC_PATH="$root/nonexistent" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    assert_contains "$out" 'lustre_lnet_send_count_total 45678' || rc=1
+    assert_contains "$out" 'lustre_lnet_recv_count_total 38901' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+test_debugfs_osc_path() {
+    # osc stats under debugfs
+    local root
+    root=$(mktemp -d)
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-test"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-test/stats"
+    mkdir -p "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800"
+    cp "$FIXTURES/osc/lustrefs-OST0000-osc-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800/stats"
+    mkdir -p "$root/sys/kernel/debug/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/sys/kernel/debug/lnet/stats"
+
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    LUSTRE_PROC_PATH="$root/nonexistent" \
+    LNET_PROC_PATH="$root/nonexistent" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    assert_contains "$out" 'lustre_osc_read_bytes_total{ost="lustrefs-OST0000"} 31457280000' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+test_mixed_procfs_and_debugfs() {
+    # osc in procfs, llite and lnet in debugfs (matches real BFL cluster layout)
+    local root
+    root=$(mktemp -d)
+    # procfs has osc but NOT llite or lnet
+    mkdir -p "$root/proc/fs/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800"
+    cp "$FIXTURES/osc/lustrefs-OST0000-osc-ffff8881234abcde/stats" \
+       "$root/proc/fs/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800/stats"
+    # debugfs has llite and lnet
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-test"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-test/stats"
+    mkdir -p "$root/sys/kernel/debug/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/sys/kernel/debug/lnet/stats"
+
+    LUSTRE_PROC_PATH="$root/proc/fs/lustre" \
+    LNET_PROC_PATH="$root/proc/fs/lustre" \
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    # All three subsystems should be collected from their respective locations
+    assert_contains "$out" 'lustre_read_bytes_total{mount="lustrefs-test"}' || rc=1
+    assert_contains "$out" 'lustre_osc_read_bytes_total{ost="lustrefs-OST0000"}' || rc=1
+    assert_contains "$out" 'lustre_lnet_send_count_total 45678' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+test_procfs_override_skips_debugfs() {
+    # When LUSTRE_PROC_PATH has everything, debugfs should not add duplicates
+    local root
+    root=$(mktemp -d)
+    # procfs has all three
+    mkdir -p "$root/proc/fs/lustre/llite/lustrefs-procmount"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/proc/fs/lustre/llite/lustrefs-procmount/stats"
+    mkdir -p "$root/proc/fs/lustre/osc/lustrefs-OST0000-osc-ffff0001"
+    cp "$FIXTURES/osc/lustrefs-OST0000-osc-ffff8881234abcde/stats" \
+       "$root/proc/fs/lustre/osc/lustrefs-OST0000-osc-ffff0001/stats"
+    mkdir -p "$root/proc/fs/lustre/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/proc/fs/lustre/lnet/stats"
+    # debugfs also has llite (should be ignored since procfs has it)
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-debugmount"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-debugmount/stats"
+
+    LUSTRE_PROC_PATH="$root/proc/fs/lustre" \
+    LNET_PROC_PATH="$root/proc/fs/lustre" \
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    # procfs mount should be present
+    assert_contains "$out" 'lustre_read_bytes_total{mount="lustrefs-procmount"}' || rc=1
+    # debugfs mount should NOT be present (procfs already has llite)
+    assert_not_contains "$out" 'lustrefs-debugmount' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+test_no_paths_exits_cleanly() {
+    # Nothing at any path should exit cleanly with no output
+    local isolated_dir
+    isolated_dir=$(mktemp -d)
+    LUSTRE_PROC_PATH="/nonexistent/path" \
+    LNET_PROC_PATH="/nonexistent/path" \
+    LUSTRE_DEBUGFS_PATH="/nonexistent/path" \
+    LNET_DEBUGFS_PATH="/nonexistent/path" \
+    OUTPUT_DIR="$isolated_dir" "$COLLECTOR"
+    assert_file_not_exists "$isolated_dir/lustre.prom"
+    rm -rf "$isolated_dir"
+}
+
+test_debugfs_full_collection() {
+    # Full collection from debugfs-only layout (simulates Lustre 2.14+ node)
+    local root
+    root=$(mktemp -d)
+    mkdir -p "$root/sys/kernel/debug/lustre/llite/lustrefs-ffff0001fcb27800"
+    cp "$FIXTURES/llite/lustrefs-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/llite/lustrefs-ffff0001fcb27800/stats"
+    mkdir -p "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800"
+    mkdir -p "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0001-osc-ffff0001fcb27800"
+    cp "$FIXTURES/osc/lustrefs-OST0000-osc-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0000-osc-ffff0001fcb27800/stats"
+    cp "$FIXTURES/osc/lustrefs-OST0001-osc-ffff8881234abcde/stats" \
+       "$root/sys/kernel/debug/lustre/osc/lustrefs-OST0001-osc-ffff0001fcb27800/stats"
+    mkdir -p "$root/sys/kernel/debug/lnet"
+    cp "$FIXTURES/lnet/stats" "$root/sys/kernel/debug/lnet/stats"
+
+    LUSTRE_PROC_PATH="$root/nonexistent" \
+    LNET_PROC_PATH="$root/nonexistent" \
+    LUSTRE_DEBUGFS_PATH="$root/sys/kernel/debug/lustre" \
+    LNET_DEBUGFS_PATH="$root/sys/kernel/debug/lnet" \
+    OUTPUT_DIR="$TEST_OUTPUT_DIR" "$COLLECTOR"
+
+    local out="$TEST_OUTPUT_DIR/lustre.prom"
+    local rc=0
+    assert_contains "$out" 'lustre_read_bytes_total{mount="lustrefs-ffff0001fcb27800"}' || rc=1
+    assert_contains "$out" 'lustre_write_bytes_total{mount="lustrefs-ffff0001fcb27800"}' || rc=1
+    assert_contains "$out" 'lustre_open_total{mount="lustrefs-ffff0001fcb27800"}' || rc=1
+    assert_contains "$out" 'lustre_osc_read_bytes_total{ost="lustrefs-OST0000"}' || rc=1
+    assert_contains "$out" 'lustre_osc_read_bytes_total{ost="lustrefs-OST0001"}' || rc=1
+    assert_line_count "$out" 'lustre_osc_read_bytes_total{ost=' 2 || rc=1
+    assert_contains "$out" 'lustre_lnet_send_count_total 45678' || rc=1
+    assert_contains "$out" 'lustre_lnet_errors_total 3' || rc=1
+    rm -rf "$root"
+    return $rc
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 
@@ -562,6 +761,16 @@ main() {
     run_test test_config_comments_and_blanks
     run_test test_config_env_override
     run_test test_config_empty_sections
+
+    echo ""
+    echo "Path auto-detection:"
+    run_test test_debugfs_llite_path
+    run_test test_debugfs_lnet_path
+    run_test test_debugfs_osc_path
+    run_test test_mixed_procfs_and_debugfs
+    run_test test_procfs_override_skips_debugfs
+    run_test test_no_paths_exits_cleanly
+    run_test test_debugfs_full_collection
 
     echo ""
     echo "=========================================="

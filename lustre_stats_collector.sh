@@ -1,27 +1,73 @@
 #!/usr/bin/env bash
 # lustre_stats_collector.sh -- Collect Lustre client metrics for node_exporter textfile collector
 #
-# Reads /proc/fs/lustre/{llite,osc,lnet} stats and writes Prometheus-format
-# metrics to a .prom file that node_exporter's textfile collector picks up.
+# Reads Lustre client stats and writes Prometheus-format metrics to a .prom
+# file that node_exporter's textfile collector picks up.
+#
+# Stats location varies by Lustre version:
+#   Lustre < 2.14:  /proc/fs/lustre/{llite,osc}/*/stats, /proc/fs/lustre/lnet/stats
+#   Lustre >= 2.14: /sys/kernel/debug/lustre/{llite,osc}/*/stats, /sys/kernel/debug/lnet/stats
+#
+# The script probes procfs first and falls back to debugfs for each subsystem
+# independently (some kernels split stats across both trees).
 #
 # Which metrics to collect is controlled by a config file (lustre_metrics.conf).
 # If no config file is found, a built-in default set is used.
 #
 # Environment variables:
-#   LUSTRE_PROC_PATH      Base path for Lustre procfs (default: /proc/fs/lustre)
+#   LUSTRE_PROC_PATH      Procfs base for Lustre (default: /proc/fs/lustre)
+#   LNET_PROC_PATH        Procfs base for LNet (default: same as LUSTRE_PROC_PATH)
+#   LUSTRE_DEBUGFS_PATH   Debugfs base for Lustre (default: /sys/kernel/debug/lustre)
+#   LNET_DEBUGFS_PATH     Debugfs base for LNet (default: /sys/kernel/debug/lnet)
 #   OUTPUT_DIR            Directory for .prom output (default: /var/lib/node_exporter/textfile_collector)
 #   LUSTRE_METRICS_CONF   Path to config file (default: <script_dir>/lustre_metrics.conf)
 
 set -uo pipefail
 
 LUSTRE_PROC_PATH="${LUSTRE_PROC_PATH:-/proc/fs/lustre}"
+LNET_PROC_PATH="${LNET_PROC_PATH:-$LUSTRE_PROC_PATH}"
+LUSTRE_DEBUGFS_PATH="${LUSTRE_DEBUGFS_PATH:-/sys/kernel/debug/lustre}"
+LNET_DEBUGFS_PATH="${LNET_DEBUGFS_PATH:-/sys/kernel/debug/lnet}"
 OUTPUT_DIR="${OUTPUT_DIR:-/var/lib/node_exporter/textfile_collector}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LUSTRE_METRICS_CONF="${LUSTRE_METRICS_CONF:-$SCRIPT_DIR/lustre_metrics.conf}"
 
-# If Lustre procfs does not exist, exit silently (not mounted on this node)
-if [ ! -d "$LUSTRE_PROC_PATH/llite" ] && [ ! -d "$LUSTRE_PROC_PATH/lnet" ]; then
+# ---------------------------------------------------------------------------
+# Path resolution: probe procfs first, fall back to debugfs per subsystem
+# ---------------------------------------------------------------------------
+
+LLITE_DIR=""
+OSC_DIR=""
+LNET_STATS_FILE=""
+
+resolve_paths() {
+    # llite: procfs first, then debugfs
+    if [ -d "$LUSTRE_PROC_PATH/llite" ]; then
+        LLITE_DIR="$LUSTRE_PROC_PATH/llite"
+    elif [ -d "$LUSTRE_DEBUGFS_PATH/llite" ]; then
+        LLITE_DIR="$LUSTRE_DEBUGFS_PATH/llite"
+    fi
+
+    # osc: procfs first, then debugfs
+    if [ -d "$LUSTRE_PROC_PATH/osc" ]; then
+        OSC_DIR="$LUSTRE_PROC_PATH/osc"
+    elif [ -d "$LUSTRE_DEBUGFS_PATH/osc" ]; then
+        OSC_DIR="$LUSTRE_DEBUGFS_PATH/osc"
+    fi
+
+    # lnet: procfs first (under lustre/lnet/), then debugfs (separate /sys/kernel/debug/lnet/)
+    if [ -f "$LNET_PROC_PATH/lnet/stats" ]; then
+        LNET_STATS_FILE="$LNET_PROC_PATH/lnet/stats"
+    elif [ -f "$LNET_DEBUGFS_PATH/stats" ]; then
+        LNET_STATS_FILE="$LNET_DEBUGFS_PATH/stats"
+    fi
+}
+
+resolve_paths
+
+# If no Lustre stats directories exist anywhere, exit silently (not mounted)
+if [ -z "$LLITE_DIR" ] && [ -z "$OSC_DIR" ] && [ -z "$LNET_STATS_FILE" ]; then
     exit 0
 fi
 
@@ -277,8 +323,8 @@ main() {
     write_headers
 
     # Collect llite stats (client-side aggregate per mount)
-    if [ -d "$LUSTRE_PROC_PATH/llite" ]; then
-        for mount_dir in "$LUSTRE_PROC_PATH"/llite/*/; do
+    if [ -n "$LLITE_DIR" ]; then
+        for mount_dir in "$LLITE_DIR"/*/; do
             [ -d "$mount_dir" ] || continue
             local mount_name
             mount_name=$(basename "$mount_dir")
@@ -287,8 +333,8 @@ main() {
     fi
 
     # Collect osc stats (per-OST RPC stats)
-    if [ -d "$LUSTRE_PROC_PATH/osc" ]; then
-        for osc_dir in "$LUSTRE_PROC_PATH"/osc/*/; do
+    if [ -n "$OSC_DIR" ]; then
+        for osc_dir in "$OSC_DIR"/*/; do
             [ -d "$osc_dir" ] || continue
             local osc_name
             osc_name=$(basename "$osc_dir")
@@ -300,7 +346,9 @@ main() {
     fi
 
     # Collect lnet stats
-    parse_lnet_stats "$LUSTRE_PROC_PATH/lnet/stats"
+    if [ -n "$LNET_STATS_FILE" ]; then
+        parse_lnet_stats "$LNET_STATS_FILE"
+    fi
 
     # Atomic rename
     mv "$TMPFILE" "$OUTPUT_DIR/lustre.prom"
